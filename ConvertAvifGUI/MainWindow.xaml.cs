@@ -54,6 +54,18 @@ public partial class MainWindow
             PriorityComboBox.SelectedIndex = _settings.AvifEncPriority ?? 0;
             SpeedSlider.Value = _settings.AvifEncSpeed ?? 3;
             TuneComboBox.Text = _settings.AvifEncTune ?? "iq";
+            if (_settings.BitDepth.HasValue)
+            {
+                BitDepthComboBox.Text = _settings.BitDepth.Value.ToString();
+                if (BitDepthComboBox.SelectedIndex < 0)
+                {
+                    BitDepthComboBox.SelectedIndex = 0;
+                }
+            }
+            else
+            {
+                BitDepthComboBox.SelectedIndex = 0;
+            }
 
             // 初期状態の更新
             UpdateAvifEncSettingsVisibility();
@@ -80,6 +92,7 @@ public partial class MainWindow
         _settings.AvifEncPriority = PriorityComboBox.SelectedIndex;
         if (int.TryParse(SpeedTextBox.Text, out var speed)) _settings.AvifEncSpeed = speed;
         _settings.AvifEncTune = TuneComboBox.Text;
+        _settings.BitDepth = uint.TryParse(BitDepthComboBox.Text, out var depth) ? depth : null;
 
         try
         {
@@ -158,6 +171,7 @@ public partial class MainWindow
         _converter.Ssimulacra2Path = Ssimulacra2PathTextBox.Text;
         _converter.QualityThreshold = threshold;
         _converter.Speed = speed;
+        _converter.BitDepth = uint.TryParse(BitDepthComboBox.Text, out var bitDepth) ? bitDepth : null;
         if (quality != 100)
         {
             _converter.AvifEncCustomOptions = AvifEncOptionsTextBox.Text + " -a tune=" + TuneComboBox.Text;

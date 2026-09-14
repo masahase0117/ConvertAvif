@@ -15,4 +15,5 @@ public class AppSettings
     public int? AvifEncPriority { get; set; }
     public int? AvifEncSpeed { get; set; }
     public string? AvifEncTune { get; set; }
+    public uint? BitDepth { get; set; }
 }

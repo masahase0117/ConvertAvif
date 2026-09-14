@@ -109,14 +109,29 @@
                     <TextBox x:Name="SpeedTextBox" Grid.Column="1" VerticalContentAlignment="Center" Text="{Binding Value, ElementName=SpeedSlider, UpdateSourceTrigger=PropertyChanged}"/>
                 </Grid>
             </StackPanel>
-            <StackPanel Margin="0,0,10,0">
-                <TextBlock Text="tune"/>
-                <ComboBox x:Name="TuneComboBox" SelectedIndex="0">
-                    <ComboBoxItem Content="iq"/>
-                    <ComboBoxItem Content="psnr"/>
-                    <ComboBoxItem Content="ssim"/>
-                </ComboBox>
-            </StackPanel>
+            <Grid Margin="0,0,10,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Margin="0,0,5,0">
+                    <TextBlock Text="tune"/>
+                    <ComboBox x:Name="TuneComboBox" SelectedIndex="0">
+                        <ComboBoxItem Content="iq"/>
+                        <ComboBoxItem Content="psnr"/>
+                        <ComboBoxItem Content="ssim"/>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Margin="5,0,0,0">
+                    <TextBlock Text="ビット深度:"/>
+                    <ComboBox x:Name="BitDepthComboBox" SelectedIndex="0">
+                        <ComboBoxItem Content="指定なし"/>
+                        <ComboBoxItem Content="8"/>
+                        <ComboBoxItem Content="10"/>
+                        <ComboBoxItem Content="12"/>
+                    </ComboBox>
+                </StackPanel>
+            </Grid>
             <StackPanel Margin="0,0,10,0" VerticalAlignment="Center">
                 <CheckBox x:Name="SharpYuvCheckBox">SharpYUVを使用</CheckBox>
             </StackPanel>
