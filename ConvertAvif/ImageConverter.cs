@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using System.Diagnostics;
@@ -478,17 +479,42 @@ public partial class ImageConverter
             }
         }, ct);
 
-        // 変換・検証ステージ
+        // 検査タスクの管理用コレクション
+        var validationTasks = new ConcurrentBag<Task>();
+
+        // 変換ステージ (並列実行数を maxDegreeOfParallelism で制限)
         var workerTasks = Enumerable.Range(0, maxDegreeOfParallelism).Select(_ => Task.Run(async () =>
         {
             await foreach (var inputFile in fileChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
-                var result = ProcessFile(inputFile, ConversionEngine, ct);
-                await resultChannel.Writer.WriteAsync(result, ct).ConfigureAwait(false);
+                // 1. 変換 (並列実行数の制限対象)
+                var (inPath, outPath, error) = await ConvertFileAsync(inputFile, ConversionEngine, ct).ConfigureAwait(false);
+
+                // 2. 検査 (並列実行数の制限対象外: バックグラウンドで即座に開始)
+                var validationTask = Task.Run(async () =>
+                {
+                    var result = ValidateFile(inPath, outPath, error, ct);
+                    await resultChannel.Writer.WriteAsync(result, ct).ConfigureAwait(false);
+                }, ct);
+
+                validationTasks.Add(validationTask);
             }
         }, ct)).ToArray();
 
-        _ = Task.WhenAll(workerTasks).ContinueWith(_ => resultChannel.Writer.Complete(), ct);
+        // 完了監視タスク: 全ての変換が完了した後、すべての検査完了を待って resultChannel を Complete する
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.WhenAll(workerTasks).ConfigureAwait(false);
+                await Task.WhenAll(validationTasks).ConfigureAwait(false);
+                resultChannel.Writer.Complete();
+            }
+            catch (Exception ex)
+            {
+                resultChannel.Writer.Complete(ex);
+            }
+        }, CancellationToken.None);
 
         // 結果集約ステージ (IAsyncEnumerableとして yield return する)
         await foreach (var result in resultChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
@@ -541,10 +567,19 @@ public partial class ImageConverter
         AvifConversionEngine engine,
         CancellationToken ct)
     {
+        var (inPath, outPath, error) = ConvertFileAsync(inputPath, engine, ct).GetAwaiter().GetResult();
+        return ValidateFile(inPath, outPath, error, ct);
+    }
+
+    private async Task<(string InputPath, string OutputPath, Exception? Error)> ConvertFileAsync(
+        string inputPath,
+        AvifConversionEngine engine,
+        CancellationToken ct)
+    {
         var outputPath = Path.ChangeExtension(inputPath, ".avif");
         if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
         {
-            return new ConversionResult(inputPath, false, "Input and output file paths are identical.");
+            return (inputPath, outputPath, new InvalidOperationException("Input and output file paths are identical."));
         }
 
         try
@@ -556,7 +591,7 @@ public partial class ImageConverter
             {
                 try
                 {
-                    ConvertToAvifWithAvifEnc(inputPath, outputPath).GetAwaiter().GetResult();
+                    await ConvertToAvifWithAvifEnc(inputPath, outputPath).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -568,6 +603,40 @@ public partial class ImageConverter
             else
             {
                 ConvertToAvif(inputPath, outputPath);
+            }
+
+            return (inputPath, outputPath, null);
+        }
+        catch (Exception ex)
+        {
+            return (inputPath, outputPath, ex);
+        }
+    }
+
+    private ConversionResult ValidateFile(
+        string inputPath,
+        string outputPath,
+        Exception? conversionError,
+        CancellationToken ct)
+    {
+        var isIdenticalPath = string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase);
+
+        if (conversionError != null)
+        {
+            if (!isIdenticalPath)
+            {
+                DeleteOutputFile(outputPath);
+            }
+            return new ConversionResult(inputPath, false, conversionError.Message);
+        }
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (isIdenticalPath)
+            {
+                return new ConversionResult(inputPath, false, "Input and output file paths are identical.");
             }
 
             // 2. 検証
@@ -620,7 +689,10 @@ public partial class ImageConverter
 
             if (validationError != null)
             {
-                DeleteOutputFile(outputPath);
+                if (!isIdenticalPath)
+                {
+                    DeleteOutputFile(outputPath);
+                }
                 return new ConversionResult(inputPath, false, validationError);
             }
 
@@ -629,7 +701,10 @@ public partial class ImageConverter
             var convertedSize = new FileInfo(outputPath).Length;
             if (convertedSize >= originalSize)
             {
-                DeleteOutputFile(outputPath);
+                if (!isIdenticalPath)
+                {
+                    DeleteOutputFile(outputPath);
+                }
                 return new ConversionResult(inputPath, false,
                     $"File size increased: Original {originalSize}, Converted {convertedSize}");
             }
@@ -641,7 +716,10 @@ public partial class ImageConverter
         }
         catch (Exception ex)
         {
-            DeleteOutputFile(outputPath);
+            if (!isIdenticalPath)
+            {
+                DeleteOutputFile(outputPath);
+            }
             return new ConversionResult(inputPath, false, ex.Message);
         }
     }

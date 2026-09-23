@@ -1182,6 +1182,57 @@ public class ImageConverterTests
         }
     }
 
+    [Fact]
+    public async Task ConvertFilesToAvifAsync_MultipleFilesWithParallelismTwo_ShouldConvertAllFilesSuccessfully()
+    {
+        // Arrange: 並列実行数2に対して5ファイル(A, B, C, D, E)を用意
+        var testDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        Directory.CreateDirectory(testDir);
+
+        var fileNames = new[] { "A.png", "B.png", "C.png", "D.png", "E.png" };
+        var filePaths = fileNames.Select(name => Path.Combine(testDir, name)).ToArray();
+
+        foreach (var file in filePaths)
+        {
+            using var img = new MagickImage(MagickColors.Blue, 30, 30);
+            await img.WriteAsync(file, MagickFormat.Png);
+        }
+
+        try
+        {
+            var ic = new ImageConverter
+            {
+                Quality = 80,
+                QualityThreshold = 0.5
+            };
+
+            var results = new List<ConversionResult>();
+
+            // Act: 並列度2で変換を実行
+            await foreach (var result in ic.ConvertFilesToAvifAsync(filePaths, maxDegreeOfParallelism: 2))
+            {
+                results.Add(result);
+            }
+
+            // Assert: 全5ファイルが正常に変換され、元ファイルが削除されていること
+            Assert.Equal(5, results.Count);
+            Assert.All(results, r => Assert.True(r.IsSuccess, r.ErrorMessage));
+            foreach (var file in filePaths)
+            {
+                var avifPath = Path.ChangeExtension(file, ".avif");
+                Assert.True(File.Exists(avifPath), $"Output file {avifPath} should exist.");
+                Assert.False(File.Exists(file), $"Original file {file} should be deleted.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(testDir))
+            {
+                Directory.Delete(testDir, true);
+            }
+        }
+    }
+
     private sealed class SynchronousProgress<T>(Action<T> handler) : IProgress<T>
     {
         public void Report(T value) => handler(value);
