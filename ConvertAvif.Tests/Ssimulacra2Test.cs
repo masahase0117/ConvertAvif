@@ -301,6 +301,95 @@ exit /b 0
         }
     }
 
+    [Fact]
+    public async Task ProcessFile_Ssimulacra2_CouldNotDecodeOriginalImage_ShouldConvertToPngAndRetrySuccessfully()
+    {
+        // Arrange
+        // ssimulacra2のモックを作成:
+        // 元画像（非PNG）の場合は "Could not decode original image" を標準エラー出力に出力して exit code 1 で失敗
+        // PNGに変換されて再試行された場合はスコア 0.95 を出力して exit code 0 で成功
+        var mockBat = Path.Combine(_tempDir, "ssimulacra2_decode_error_retry.bat");
+        File.WriteAllText(mockBat, @"@echo off
+if /I ""%~x1""=="".bmp"" (
+    echo Could not decode original image: %~1 1>&2
+    exit /b 1
+)
+if /I ""%~x1""=="".png"" (
+    echo 0.95
+    exit /b 0
+)
+echo Unexpected extension: %~x1 1>&2
+exit /b 1
+");
+
+        var inputPath = Path.Combine(_tempDir, "test_decode_error.bmp");
+        using (var img = new MagickImage(MagickColors.Green, 100, 100))
+        {
+            await img.WriteAsync(inputPath, MagickFormat.Bmp);
+        }
+
+        var ic = new ImageConverter
+        {
+            EvaluationMode = QualityEvaluationMode.Ssimulacra2,
+            Ssimulacra2Path = mockBat,
+            QualityThreshold = 0.9,
+            Quality = 90
+        };
+
+        // Act
+        var results = new List<ConversionResult>();
+        await foreach (var result in ic.ConvertDirectoryToAvifAsync(_tempDir, new[] { ".bmp" }))
+        {
+            results.Add(result);
+        }
+
+        // Assert
+        Assert.Single(results);
+        Assert.True(results[0].IsSuccess, results[0].ErrorMessage);
+        Assert.False(File.Exists(inputPath));
+        Assert.True(File.Exists(Path.ChangeExtension(inputPath, ".avif")));
+    }
+
+    [Fact]
+    public async Task ProcessFile_Ssimulacra2_CouldNotDecodeOriginalImage_RetryFails_ShouldFailAndPreserveOriginal()
+    {
+        // Arrange
+        // 再試行後もデコードエラーで失敗し続けるモック
+        var mockBat = Path.Combine(_tempDir, "ssimulacra2_always_decode_error.bat");
+        File.WriteAllText(mockBat, @"@echo off
+echo Could not decode original image: %~1 1>&2
+exit /b 1
+");
+
+        var inputPath = Path.Combine(_tempDir, "test_always_error.webp");
+        using (var img = new MagickImage(MagickColors.Yellow, 50, 50))
+        {
+            await img.WriteAsync(inputPath, MagickFormat.WebP);
+        }
+
+        var ic = new ImageConverter
+        {
+            EvaluationMode = QualityEvaluationMode.Ssimulacra2,
+            Ssimulacra2Path = mockBat,
+            QualityThreshold = 0.9,
+            Quality = 90
+        };
+
+        // Act
+        var results = new List<ConversionResult>();
+        await foreach (var result in ic.ConvertDirectoryToAvifAsync(_tempDir, new[] { ".webp" }))
+        {
+            results.Add(result);
+        }
+
+        // Assert
+        Assert.Single(results);
+        Assert.False(results[0].IsSuccess);
+        Assert.Contains("ssimulacra2.exe failed with exit code 1: Could not decode original image", results[0].ErrorMessage);
+        Assert.True(File.Exists(inputPath));
+        Assert.False(File.Exists(Path.ChangeExtension(inputPath, ".avif")));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

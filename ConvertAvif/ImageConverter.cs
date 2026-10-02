@@ -767,27 +767,35 @@ public partial class ImageConverter
             compareOriginalPath = tmpOriginalPath;
         }
 
-        var psi = new ProcessStartInfo
-        {
-            FileName = exePath,
-            Arguments = $"\"{compareOriginalPath}\" \"{tmpConvertedPath}\"",
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
         try
         {
-            using var process = Process.Start(psi) ??
-                                throw new InvalidOperationException("Failed to start ssimulacra2.exe");
-            var output = process.StandardOutput.ReadToEnd();
-            var error = process.StandardError.ReadToEnd();
-            process.WaitForExit();
+            var (exitCode, output, error) = RunSsimulacra2Process(exePath, compareOriginalPath, tmpConvertedPath);
 
-
-            if (process.ExitCode != 0)
+            // "Could not decode original image" で始まるエラーの場合、元画像をPNGに変換して再実行する
+            if (exitCode == 1 && error.TrimStart().StartsWith("Could not decode original image", StringComparison.OrdinalIgnoreCase))
             {
-                throw new Exception($"ssimulacra2.exe failed with exit code {process.ExitCode}: {error}");
+                if (tmpOriginalPath != null)
+                {
+                    DeleteOutputFile(tmpOriginalPath);
+                }
+                tmpOriginalPath = Path.Combine(Path.GetTempPath(), $"tmp_orig_{Guid.NewGuid():N}.png");
+                using (var origImg = originalImage.Clone())
+                {
+                    origImg.ColorSpace = ImageMagick.ColorSpace.sRGB;
+                    origImg.Alpha(AlphaOption.Remove);
+                    origImg.RemoveProfile("icc");
+                    origImg.RemoveProfile("icm");
+                    origImg.Format = MagickFormat.Png;
+                    origImg.Write(tmpOriginalPath);
+                }
+                compareOriginalPath = tmpOriginalPath;
+
+                (exitCode, output, error) = RunSsimulacra2Process(exePath, compareOriginalPath, tmpConvertedPath);
+            }
+
+            if (exitCode != 0)
+            {
+                throw new Exception($"ssimulacra2.exe failed with exit code {exitCode}: {error}");
             }
 
             return double.TryParse(output.Trim(), out var score)
@@ -802,6 +810,27 @@ public partial class ImageConverter
                 DeleteOutputFile(tmpOriginalPath);
             }
         }
+    }
+
+    private static (int ExitCode, string Output, string Error) RunSsimulacra2Process(string exePath, string origPath, string convertedPath)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = exePath,
+            Arguments = $"\"{origPath}\" \"{convertedPath}\"",
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        using var process = Process.Start(psi) ??
+                            throw new InvalidOperationException("Failed to start ssimulacra2.exe");
+        var output = process.StandardOutput.ReadToEnd();
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+
+        return (process.ExitCode, output, error);
     }
 
     /// <summary>
