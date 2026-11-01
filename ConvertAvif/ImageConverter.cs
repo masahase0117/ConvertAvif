@@ -119,7 +119,9 @@ public partial class ImageConverter
     /// 色空間 または ピクセル形式 ("RGB", "YV12", "YUV444" など、または ColorSpace 列挙型の名前)
     /// </summary>
     /// <exception cref="ArgumentException"></exception>
-    public string? ColorSpace { get;
+    public string? ColorSpace
+    {
+        get;
         set
         {
             if (!string.IsNullOrWhiteSpace(value))
@@ -142,9 +144,10 @@ public partial class ImageConverter
             }
             else
             {
-                field=value;
+                field = value;
             }
-        } } = null;
+        }
+    } = null;
 
     /// <summary>
     /// avifencのパス
@@ -224,6 +227,7 @@ public partial class ImageConverter
             {
                 image.ColorSpace = ImageMagick.ColorSpace.Gray;
             }
+
             image.Settings.SetDefine(MagickFormat.Avif, "chroma-subsampling", "4:0:0");
         }
 
@@ -238,6 +242,7 @@ public partial class ImageConverter
             image.Settings.SetDefine(MagickFormat.Avif, "enable-chroma-deltaq", "false");
             image.Settings.SetDefine("heic:enable-chroma-deltaq", "false");
         }
+
         image.Write(outputPath, MagickFormat.Avif);
     }
 
@@ -283,6 +288,7 @@ public partial class ImageConverter
             // 優先度の設定に失敗しても、変換自体は続行を試みる
             Console.WriteLine($"[Warning] Failed to set process priority: {ex.Message}");
         }
+
         var errorTask = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync().ConfigureAwait(false);
 
@@ -303,7 +309,8 @@ public partial class ImageConverter
             CreateNoWindow = true
         };
 
-        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start avifenc to check version.");
+        using var process = Process.Start(startInfo) ??
+                            throw new InvalidOperationException("Failed to start avifenc to check version.");
         var output = process.StandardOutput.ReadToEnd();
         process.WaitForExit();
 
@@ -372,7 +379,9 @@ public partial class ImageConverter
         // Color Space / YUV Format
         if (!string.IsNullOrWhiteSpace(ColorSpace) && Quality < 100)
         {
-            if (isGrayscale || ColorSpace.Contains("444") || ColorSpace.Equals("RGB", StringComparison.OrdinalIgnoreCase) || ColorSpace.Equals("sRGB", StringComparison.OrdinalIgnoreCase))
+            if (isGrayscale || ColorSpace.Contains("444") ||
+                ColorSpace.Equals("RGB", StringComparison.OrdinalIgnoreCase) ||
+                ColorSpace.Equals("sRGB", StringComparison.OrdinalIgnoreCase))
             {
                 args.Add("-y");
                 if (ColorSpace.Equals("YV12", StringComparison.OrdinalIgnoreCase))
@@ -383,7 +392,9 @@ public partial class ImageConverter
                 {
                     args.Add("444");
                 }
-                else if (ColorSpace.Equals("YUV400", StringComparison.OrdinalIgnoreCase) || ColorSpace.Equals("Gray", StringComparison.OrdinalIgnoreCase) || ColorSpace.Equals("LinearGray", StringComparison.OrdinalIgnoreCase))
+                else if (ColorSpace.Equals("YUV400", StringComparison.OrdinalIgnoreCase) ||
+                         ColorSpace.Equals("Gray", StringComparison.OrdinalIgnoreCase) ||
+                         ColorSpace.Equals("LinearGray", StringComparison.OrdinalIgnoreCase))
                 {
                     args.Add("400");
                 }
@@ -398,7 +409,7 @@ public partial class ImageConverter
                 }
             }
         }
-        else if (isGrayscale &&  Quality < 100)
+        else if (isGrayscale && Quality < 100)
         {
             args.Add("-y");
             args.Add("400");
@@ -488,14 +499,15 @@ public partial class ImageConverter
             await foreach (var inputFile in fileChannel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
                 // 1. 変換 (並列実行数の制限対象)
-                var (inPath, outPath, error) = await ConvertFileAsync(inputFile, ConversionEngine, ct).ConfigureAwait(false);
+                var (inPath, outPath, tiffCandidatePath, error) =
+                    await ConvertFileAsync(inputFile, ConversionEngine, ct).ConfigureAwait(false);
 
                 // 2. 検査 (並列実行数の制限対象外: バックグラウンドで即座に開始)
                 var validationTask = Task.Run(async () =>
                 {
-                    var result = ValidateFile(inPath, outPath, error, ct);
+                    var result = ValidateFile(inPath, outPath, tiffCandidatePath, error, ct);
                     await resultChannel.Writer.WriteAsync(result, ct).ConfigureAwait(false);
-                }, ct);
+                }, CancellationToken.None);
 
                 validationTasks.Add(validationTask);
             }
@@ -557,7 +569,8 @@ public partial class ImageConverter
         var filesToProcess = Directory.EnumerateFiles(directoryPath, "*.*", SearchOption.AllDirectories)
             .Where(f => extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase));
 
-        await foreach (var result in ConvertFilesToAvifAsync(filesToProcess, maxDegreeOfParallelism, progress, ct).ConfigureAwait(false))
+        await foreach (var result in ConvertFilesToAvifAsync(filesToProcess, maxDegreeOfParallelism, progress, ct)
+                           .ConfigureAwait(false))
         {
             yield return result;
         }
@@ -567,24 +580,50 @@ public partial class ImageConverter
         AvifConversionEngine engine,
         CancellationToken ct)
     {
-        var (inPath, outPath, error) = ConvertFileAsync(inputPath, engine, ct).GetAwaiter().GetResult();
-        return ValidateFile(inPath, outPath, error, ct);
+        var (inPath, outPath, tiffCandidatePath, error) =
+            ConvertFileAsync(inputPath, engine, ct).GetAwaiter().GetResult();
+        return ValidateFile(inPath, outPath, tiffCandidatePath, error, ct);
     }
 
-    private async Task<(string InputPath, string OutputPath, Exception? Error)> ConvertFileAsync(
-        string inputPath,
-        AvifConversionEngine engine,
-        CancellationToken ct)
+    private async Task<(string InputPath, string OutputPath, string? TiffCandidatePath, Exception? Error)>
+        ConvertFileAsync(
+            string inputPath,
+            AvifConversionEngine engine,
+            CancellationToken ct)
     {
         var outputPath = Path.ChangeExtension(inputPath, ".avif");
-        if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath),
+                StringComparison.OrdinalIgnoreCase))
         {
-            return (inputPath, outputPath, new InvalidOperationException("Input and output file paths are identical."));
+            return (inputPath, outputPath, null,
+                new InvalidOperationException("Input and output file paths are identical."));
         }
 
+        string? tiffCandidatePath = null;
         try
         {
             ct.ThrowIfCancellationRequested();
+
+            if (IsBlackAndWhitePng(inputPath))
+            {
+                var tiffOutputPath = Path.ChangeExtension(inputPath, ".tif");
+                if (!File.Exists(tiffOutputPath))
+                {
+                    tiffCandidatePath = Path.Combine(Path.GetTempPath(), $"ConvertAvif_{Guid.NewGuid():N}.tif");
+                    try
+                    {
+                        using var image = new MagickImage(inputPath);
+                        image.ColorType = ColorType.Bilevel;
+                        image.Settings.Compression = CompressionMethod.Group4;
+                        image.Write(tiffCandidatePath, MagickFormat.Tiff);
+                    }
+                    catch
+                    {
+                        DeleteOutputFile(tiffCandidatePath);
+                        tiffCandidatePath = null;
+                    }
+                }
+            }
 
             // 1. 変換
             if (engine == AvifConversionEngine.AvifEnc)
@@ -605,30 +644,62 @@ public partial class ImageConverter
                 ConvertToAvif(inputPath, outputPath);
             }
 
-            return (inputPath, outputPath, null);
+            return (inputPath, outputPath, tiffCandidatePath, null);
         }
         catch (Exception ex)
         {
-            return (inputPath, outputPath, ex);
+            return (inputPath, outputPath, tiffCandidatePath, ex);
+        }
+    }
+
+    private static bool IsBlackAndWhitePng(string inputPath)
+    {
+        if (!inputPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        try
+        {
+            using var image = new MagickImage(inputPath);
+            var isPng = image.Format is MagickFormat.Png or MagickFormat.Png8 or MagickFormat.Png24 or
+                MagickFormat.Png32 or MagickFormat.Png48 or MagickFormat.Png64;
+            if (!isPng || image.HasAlpha)
+                return false;
+
+            var black = MagickColors.Black;
+            var white = MagickColors.White;
+            using var pixels = image.GetPixels();
+            for (var y = 0; y < (int)image.Height; y++)
+            {
+                for (var x = 0; x < (int)image.Width; x++)
+                {
+                    var color = pixels.GetPixel(x, y).ToColor();
+                    if (color == null)
+                        return false;
+
+                    var isBlack = color.R == black.R && color.G == black.G && color.B == black.B;
+                    var isWhite = color.R == white.R && color.G == white.G && color.B == white.B;
+                    if (!isBlack && !isWhite)
+                        return false;
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
     private ConversionResult ValidateFile(
         string inputPath,
         string outputPath,
+        string? tiffCandidatePath,
         Exception? conversionError,
         CancellationToken ct)
     {
-        var isIdenticalPath = string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase);
-
-        if (conversionError != null)
-        {
-            if (!isIdenticalPath)
-            {
-                DeleteOutputFile(outputPath);
-            }
-            return new ConversionResult(inputPath, false, conversionError.Message);
-        }
+        var isIdenticalPath = string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath),
+            StringComparison.OrdinalIgnoreCase);
 
         try
         {
@@ -636,83 +707,125 @@ public partial class ImageConverter
 
             if (isIdenticalPath)
             {
+                if (tiffCandidatePath != null) DeleteOutputFile(tiffCandidatePath);
                 return new ConversionResult(inputPath, false, "Input and output file paths are identical.");
             }
 
-            // 2. 検証
-            string? validationError = null;
-            var originalBytes = File.ReadAllBytes(inputPath);
-            var convertedBytes = File.ReadAllBytes(outputPath);
-
-            using (var original = new MagickImage(originalBytes))
-            using (var converted = new MagickImage(convertedBytes))
-            {
-                // 正常なAVIFファイルか (MagickImageで読み込めている時点で基本OKだが、形式確認)
-                if (converted.Format != MagickFormat.Avif)
-                {
-                    validationError = "Generated file is not in AVIF format.";
-                }
-                // 縦横の画素数が同じか
-                else if (original.Width != converted.Width || original.Height != converted.Height)
-                {
-                    validationError =
-                        $"Dimension mismatch: Original {original.Width}x{original.Height}, Converted {converted.Width}x{converted.Height}";
-                }
-                // Exifプロファイルの確認
-                else if (original.GetExifProfile() != null && converted.GetExifProfile() == null)
-                {
-                    validationError = "Exif profile lost during conversion.";
-                }
-                // 画質の確認
-                // Qualityが100の場合はロスレスのため画質の確認をスキップする
-                else if (Quality < 100)
-                {
-                    if (EvaluationMode == QualityEvaluationMode.Ssimulacra2)
-                    {
-                        var score = GetSsimulacra2Score(inputPath, original, converted);
-                        if (score < QualityThreshold)
-                        {
-                            validationError = $"SSIMULACRA2 too low: {score:F4} (Threshold: {QualityThreshold})";
-                        }
-                    }
-                    else
-                    {
-                        // SSIMの確認 (Magick.NETのSSIMは不一致度を返すため 1.0 から引いて類似度にする)
-                        var ssim = 1.0 - original.Compare(converted, ErrorMetric.StructuralSimilarity);
-                        if (ssim < QualityThreshold)
-                        {
-                            validationError = $"SSIM too low: {ssim:F4} (Threshold: {QualityThreshold})";
-                        }
-                    }
-                }
-            }
-
-            if (validationError != null)
-            {
-                if (!isIdenticalPath)
-                {
-                    DeleteOutputFile(outputPath);
-                }
-                return new ConversionResult(inputPath, false, validationError);
-            }
-
-            // ファイルサイズが小さいか
             var originalSize = new FileInfo(inputPath).Length;
-            var convertedSize = new FileInfo(outputPath).Length;
-            if (convertedSize >= originalSize)
+            string? avifValidationError = conversionError?.Message;
+            long? avifSize = null;
+            if (avifValidationError == null)
             {
-                if (!isIdenticalPath)
+                try
                 {
-                    DeleteOutputFile(outputPath);
+                    var originalBytes = File.ReadAllBytes(inputPath);
+                    var convertedBytes = File.ReadAllBytes(outputPath);
+
+                    using var original = new MagickImage(originalBytes);
+                    using var converted = new MagickImage(convertedBytes);
+                    if (converted.Format != MagickFormat.Avif)
+                    {
+                        avifValidationError = "Generated file is not in AVIF format.";
+                    }
+                    else if (original.Width != converted.Width || original.Height != converted.Height)
+                    {
+                        avifValidationError =
+                            $"Dimension mismatch: Original {original.Width}x{original.Height}, Converted {converted.Width}x{converted.Height}";
+                    }
+                    else if (original.GetExifProfile() != null && converted.GetExifProfile() == null)
+                    {
+                        avifValidationError = "Exif profile lost during conversion.";
+                    }
+                    else if (Quality < 100)
+                    {
+                        if (EvaluationMode == QualityEvaluationMode.Ssimulacra2)
+                        {
+                            var score = GetSsimulacra2Score(inputPath, original, converted);
+                            if (score < QualityThreshold)
+                            {
+                                avifValidationError =
+                                    $"SSIMULACRA2 too low: {score:F4} (Threshold: {QualityThreshold})";
+                            }
+                        }
+                        else
+                        {
+                            var ssim = 1.0 - original.Compare(converted, ErrorMetric.StructuralSimilarity);
+                            if (ssim < QualityThreshold)
+                            {
+                                avifValidationError = $"SSIM too low: {ssim:F4} (Threshold: {QualityThreshold})";
+                            }
+                        }
+                    }
+
+                    if (avifValidationError == null)
+                    {
+                        var convertedSize = new FileInfo(outputPath).Length;
+                        if (convertedSize >= originalSize)
+                        {
+                            avifValidationError =
+                                $"File size increased: Original {originalSize}, Converted {convertedSize}";
+                        }
+                        else
+                        {
+                            avifSize = convertedSize;
+                        }
+                    }
                 }
-                return new ConversionResult(inputPath, false,
-                    $"File size increased: Original {originalSize}, Converted {convertedSize}");
+                catch (Exception ex)
+                {
+                    avifValidationError = ex.Message;
+                }
             }
 
-            // すべて合格なら元ファイルを削除
-            DeleteOutputFile(inputPath);
+            var tiffOutputPath = Path.ChangeExtension(inputPath, ".tif");
+            var tiffSize = 0L;
+            var isTiffValid = false;
+            if (tiffCandidatePath != null && File.Exists(tiffCandidatePath) && !File.Exists(tiffOutputPath))
+            {
+                try
+                {
+                    using var original = new MagickImage(inputPath);
+                    using var converted = new MagickImage(tiffCandidatePath);
+                    if (converted.Format == MagickFormat.Tiff &&
+                        original.Width == converted.Width && original.Height == converted.Height &&
+                        (original.GetExifProfile() == null || converted.GetExifProfile() != null) &&
+                        original.Compare(converted, ErrorMetric.RootMeanSquared) == 0)
+                    {
+                        tiffSize = new FileInfo(tiffCandidatePath).Length;
+                        isTiffValid = tiffSize < originalSize;
+                    }
+                }
+                catch
+                {
+                    isTiffValid = false;
+                }
+            }
 
-            return new ConversionResult(inputPath, true, null);
+            if (isTiffValid && (avifSize == null || tiffSize < avifSize.Value))
+            {
+                try
+                {
+                    File.Move(tiffCandidatePath!, tiffOutputPath);
+                    DeleteOutputFile(outputPath);
+                    DeleteOutputFile(inputPath);
+                    return new ConversionResult(inputPath, true, null);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // TIFF出力先へ移動できない場合は既存ファイルを保護してAVIF候補を使う
+                }
+            }
+
+            if (tiffCandidatePath != null) DeleteOutputFile(tiffCandidatePath);
+
+            if (avifSize.HasValue)
+            {
+                DeleteOutputFile(inputPath);
+                return new ConversionResult(inputPath, true, null);
+            }
+
+            DeleteOutputFile(outputPath);
+            return new ConversionResult(inputPath, false, avifValidationError ?? "AVIF conversion failed.");
         }
         catch (Exception ex)
         {
@@ -720,6 +833,8 @@ public partial class ImageConverter
             {
                 DeleteOutputFile(outputPath);
             }
+
+            if (tiffCandidatePath != null) DeleteOutputFile(tiffCandidatePath);
             return new ConversionResult(inputPath, false, ex.Message);
         }
     }
@@ -751,6 +866,7 @@ public partial class ImageConverter
                 origImg.Format = MagickFormat.Png;
                 origImg.Write(tmpOriginalPath);
             }
+
             compareOriginalPath = tmpOriginalPath;
         }
         else if (IsGrayscaleImage(originalImage))
@@ -764,6 +880,7 @@ public partial class ImageConverter
                 origImg.Format = MagickFormat.Png;
                 origImg.Write(tmpOriginalPath);
             }
+
             compareOriginalPath = tmpOriginalPath;
         }
 
@@ -772,12 +889,14 @@ public partial class ImageConverter
             var (exitCode, output, error) = RunSsimulacra2Process(exePath, compareOriginalPath, tmpConvertedPath);
 
             // "Could not decode original image" で始まるエラーの場合、元画像をPNGに変換して再実行する
-            if (exitCode == 1 && error.TrimStart().StartsWith("Could not decode original image", StringComparison.OrdinalIgnoreCase))
+            if (exitCode == 1 && error.TrimStart()
+                    .StartsWith("Could not decode original image", StringComparison.OrdinalIgnoreCase))
             {
                 if (tmpOriginalPath != null)
                 {
                     DeleteOutputFile(tmpOriginalPath);
                 }
+
                 tmpOriginalPath = Path.Combine(Path.GetTempPath(), $"tmp_orig_{Guid.NewGuid():N}.png");
                 using (var origImg = originalImage.Clone())
                 {
@@ -788,6 +907,7 @@ public partial class ImageConverter
                     origImg.Format = MagickFormat.Png;
                     origImg.Write(tmpOriginalPath);
                 }
+
                 compareOriginalPath = tmpOriginalPath;
 
                 (exitCode, output, error) = RunSsimulacra2Process(exePath, compareOriginalPath, tmpConvertedPath);
@@ -812,7 +932,8 @@ public partial class ImageConverter
         }
     }
 
-    private static (int ExitCode, string Output, string Error) RunSsimulacra2Process(string exePath, string origPath, string convertedPath)
+    private static (int ExitCode, string Output, string Error) RunSsimulacra2Process(string exePath, string origPath,
+        string convertedPath)
     {
         var psi = new ProcessStartInfo
         {
@@ -841,7 +962,8 @@ public partial class ImageConverter
     /// <returns>ICCプロファイル付きのグレイスケールPNG画像の場合は true</returns>
     private static bool IsGrayscalePngWithIcc(string filePath, MagickImage image)
     {
-        var isPng = image.Format is MagickFormat.Png or MagickFormat.Png8 or MagickFormat.Png24 or MagickFormat.Png32 or MagickFormat.Png48 or MagickFormat.Png64 ||
+        var isPng = image.Format is MagickFormat.Png or MagickFormat.Png8 or MagickFormat.Png24 or MagickFormat.Png32
+                        or MagickFormat.Png48 or MagickFormat.Png64 ||
                     filePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
 
         if (!isPng)
