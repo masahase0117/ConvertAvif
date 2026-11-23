@@ -3,6 +3,8 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using System.Buffers.Binary;
+using System.Text;
 using ImageMagick;
 
 namespace ConvertAvif;
@@ -153,6 +155,11 @@ public partial class ImageConverter
     /// avifencのパス
     /// </summary>
     public string? AvifEncPath { get; set; }
+
+    /// <summary>
+    /// zopflipngのパス。未指定の場合はPATHから検索します。
+    /// </summary>
+    public string? ZopflipngPath { get; set; }
 
     /// <summary>
     /// avifencのカスタムオプション
@@ -714,6 +721,7 @@ public partial class ImageConverter
             var originalSize = new FileInfo(inputPath).Length;
             string? avifValidationError = conversionError?.Message;
             long? avifSize = null;
+            var avifSizeIncreased = false;
             if (avifValidationError == null)
             {
                 try
@@ -762,6 +770,7 @@ public partial class ImageConverter
                         var convertedSize = new FileInfo(outputPath).Length;
                         if (convertedSize >= originalSize)
                         {
+                            avifSizeIncreased = true;
                             avifValidationError =
                                 $"File size increased: Original {originalSize}, Converted {convertedSize}";
                         }
@@ -801,11 +810,20 @@ public partial class ImageConverter
                 }
             }
 
-            if (isTiffValid && (avifSize == null || tiffSize < avifSize.Value))
+            string? pngCandidatePath = null;
+            if (Quality == 100 && avifSizeIncreased &&
+                Path.GetExtension(inputPath).Equals(".png", StringComparison.OrdinalIgnoreCase))
+            {
+                pngCandidatePath = TryOptimizePng(inputPath, originalSize, ct);
+            }
+
+            if (isTiffValid && (avifSize == null || tiffSize < avifSize.Value) &&
+                (pngCandidatePath == null || tiffSize < new FileInfo(pngCandidatePath).Length))
             {
                 try
                 {
                     File.Move(tiffCandidatePath!, tiffOutputPath);
+                    if (pngCandidatePath != null) DeleteOutputFile(pngCandidatePath);
                     DeleteOutputFile(outputPath);
                     DeleteOutputFile(inputPath);
                     return new ConversionResult(inputPath, true, null);
@@ -817,6 +835,21 @@ public partial class ImageConverter
             }
 
             if (tiffCandidatePath != null) DeleteOutputFile(tiffCandidatePath);
+
+            if (pngCandidatePath != null)
+            {
+                try
+                {
+                    ct.ThrowIfCancellationRequested();
+                    File.Move(pngCandidatePath, inputPath, true);
+                    DeleteOutputFile(outputPath);
+                    return new ConversionResult(inputPath, true, null);
+                }
+                finally
+                {
+                    DeleteOutputFile(pngCandidatePath);
+                }
+            }
 
             if (avifSize.HasValue)
             {
@@ -836,6 +869,92 @@ public partial class ImageConverter
 
             if (tiffCandidatePath != null) DeleteOutputFile(tiffCandidatePath);
             return new ConversionResult(inputPath, false, ex.Message);
+        }
+    }
+
+    private string? TryOptimizePng(string inputPath, long originalSize, CancellationToken ct)
+    {
+        var candidate = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(inputPath))!,
+            $".ConvertAvif_{Guid.NewGuid():N}.png");
+        var keepCandidate = false;
+        try
+        {
+            var chunks = ReadPngAncillaryChunks(inputPath);
+            if (chunks.Any(chunk => chunk.Name is "acTL" or "fcTL" or "fdAT")) return null;
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = string.IsNullOrWhiteSpace(ZopflipngPath) ? "zopflipng" : ZopflipngPath,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            var names = chunks.Select(chunk => chunk.Name).Distinct().ToArray();
+            if (names.Length > 0) startInfo.ArgumentList.Add($"--keepchunks={string.Join(",", names)}");
+            startInfo.ArgumentList.Add(inputPath);
+            startInfo.ArgumentList.Add(candidate);
+            using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start zopflipng.");
+            while (!process.WaitForExit(100))
+            {
+                if (!ct.IsCancellationRequested) continue;
+                process.Kill(true);
+                process.WaitForExit();
+                ct.ThrowIfCancellationRequested();
+            }
+            ct.ThrowIfCancellationRequested();
+            if (process.ExitCode != 0 || !File.Exists(candidate) || new FileInfo(candidate).Length >= originalSize)
+                return null;
+            var optimizedChunks = ReadPngAncillaryChunks(candidate);
+            if (!chunks.SequenceEqual(optimizedChunks)) return null;
+            using var original = new MagickImage(inputPath);
+            using var optimized = new MagickImage(candidate);
+            if (optimized.Format != MagickFormat.Png || original.Width != optimized.Width ||
+                original.Height != optimized.Height || original.Compare(optimized, ErrorMetric.RootMeanSquared) != 0)
+                return null;
+            keepCandidate = true;
+            return candidate;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Info] zopflipng failed: {ex.Message}");
+            return null;
+        }
+        finally
+        {
+            if (!keepCandidate) DeleteOutputFile(candidate);
+        }
+    }
+
+    private static List<(string Name, string Data)> ReadPngAncillaryChunks(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var reader = new BinaryReader(stream);
+        if (!reader.ReadBytes(8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+            throw new InvalidDataException("Invalid PNG signature.");
+        var chunks = new List<(string Name, string Data)>();
+        while (true)
+        {
+            var lengthBytes = reader.ReadBytes(4);
+            if (lengthBytes.Length != 4) throw new InvalidDataException("Invalid PNG chunk length.");
+            var length = BinaryPrimitives.ReadUInt32BigEndian(lengthBytes);
+            if (length > int.MaxValue || length + 8L > stream.Length - stream.Position)
+                throw new InvalidDataException("Invalid PNG chunk length.");
+            var nameBytes = reader.ReadBytes(4);
+            var name = Encoding.ASCII.GetString(nameBytes);
+            if ((nameBytes[0] & 32) != 0)
+            {
+                var data = reader.ReadBytes((int)length);
+                chunks.Add((name, Convert.ToBase64String(data)));
+            }
+            else
+            {
+                stream.Seek(length, SeekOrigin.Current);
+            }
+            reader.ReadBytes(4);
+            if (name == "IEND") return chunks;
         }
     }
 
