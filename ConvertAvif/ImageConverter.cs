@@ -727,6 +727,8 @@ public partial class ImageConverter
 
                     using var original = new MagickImage(originalBytes);
                     using var converted = new MagickImage(convertedBytes);
+                    original.AutoOrient();
+                    converted.AutoOrient();
                     if (converted.Format != MagickFormat.Avif)
                     {
                         avifValidationError = "Generated file is not in AVIF format.";
@@ -972,9 +974,11 @@ public partial class ImageConverter
             img.Write(tmpConvertedPath);
         }
 
-        // CMYKのJPGの場合、ssimulacra2がデコードできないため事前にPNGへ変換する
+        // CMYKのJPGや向きの補正が必要な画像は事前にPNGへ変換する
         var compareOriginalPath = originalPath;
-        if (IsCmykJpg(originalPath, originalImage))
+        using var originalFileImage = new MagickImage(originalPath);
+        if (IsCmykJpg(originalPath, originalImage) ||
+            originalFileImage.Orientation is not (OrientationType.Undefined or OrientationType.TopLeft))
         {
             tmpOriginalPath = Path.Combine(Path.GetTempPath(), $"tmp_orig_{Guid.NewGuid():N}.png");
             using (var origImg = originalImage.Clone())
