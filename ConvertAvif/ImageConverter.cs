@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Buffers.Binary;
 using System.Text;
+using System.Runtime.InteropServices;
 using ImageMagick;
 
 namespace ConvertAvif;
@@ -155,11 +156,6 @@ public partial class ImageConverter
     /// avifencのパス
     /// </summary>
     public string? AvifEncPath { get; set; }
-
-    /// <summary>
-    /// zopflipngのパス。未指定の場合はPATHから検索します。
-    /// </summary>
-    public string? ZopflipngPath { get; set; }
 
     /// <summary>
     /// avifencのカスタムオプション
@@ -882,27 +878,24 @@ public partial class ImageConverter
             var chunks = ReadPngAncillaryChunks(inputPath);
             if (chunks.Any(chunk => chunk.Name is "acTL" or "fcTL" or "fdAT")) return null;
 
-            var startInfo = new ProcessStartInfo
-            {
-                FileName = string.IsNullOrWhiteSpace(ZopflipngPath) ? "zopflipng" : ZopflipngPath,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
             var names = chunks.Select(chunk => chunk.Name).Distinct().ToArray();
-            if (names.Length > 0) startInfo.ArgumentList.Add($"--keepchunks={string.Join(",", names)}");
-            startInfo.ArgumentList.Add(inputPath);
-            startInfo.ArgumentList.Add(candidate);
-            using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start zopflipng.");
-            while (!process.WaitForExit(100))
-            {
-                if (!ct.IsCancellationRequested) continue;
-                process.Kill(true);
-                process.WaitForExit();
-                ct.ThrowIfCancellationRequested();
-            }
             ct.ThrowIfCancellationRequested();
-            if (process.ExitCode != 0 || !File.Exists(candidate) || new FileInfo(candidate).Length >= originalSize)
-                return null;
+            var input = File.ReadAllBytes(inputPath);
+            var output = IntPtr.Zero;
+            try
+            {
+                var result = OptimizePng(input, (nuint)input.Length, string.Join(",", names), out output, out var outputSize);
+                ct.ThrowIfCancellationRequested();
+                if (result != 0 || output == IntPtr.Zero || outputSize >= (nuint)originalSize || outputSize > int.MaxValue)
+                    return null;
+                var bytes = new byte[(int)outputSize];
+                Marshal.Copy(output, bytes, 0, bytes.Length);
+                File.WriteAllBytes(candidate, bytes);
+            }
+            finally
+            {
+                if (output != IntPtr.Zero) FreePng(output);
+            }
             var optimizedChunks = ReadPngAncillaryChunks(candidate);
             if (!chunks.SequenceEqual(optimizedChunks)) return null;
             using var original = new MagickImage(inputPath);
@@ -927,6 +920,13 @@ public partial class ImageConverter
             if (!keepCandidate) DeleteOutputFile(candidate);
         }
     }
+
+    [DllImport("ConvertAvifNative", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int OptimizePng(byte[] input, nuint inputSize,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string chunks, out IntPtr output, out nuint outputSize);
+
+    [DllImport("ConvertAvifNative", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void FreePng(IntPtr data);
 
     private static List<(string Name, string Data)> ReadPngAncillaryChunks(string path)
     {

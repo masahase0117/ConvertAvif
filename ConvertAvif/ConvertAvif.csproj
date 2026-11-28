@@ -11,4 +11,23 @@
         <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="14.15.0" />
     </ItemGroup>
 
+    <PropertyGroup>
+        <NativeBuildDir>$(MSBuildProjectDirectory)/obj/native/$(Configuration)</NativeBuildDir>
+        <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('Windows'))">ConvertAvifNative.dll</NativeLibraryName>
+        <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libConvertAvifNative.so</NativeLibraryName>
+        <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libConvertAvifNative.dylib</NativeLibraryName>
+        <CMakeExecutable Condition="'$(CMakeExecutable)' == '' and $([MSBuild]::IsOSPlatform('Windows')) and Exists('$(LOCALAPPDATA)/Programs/CLion/bin/cmake/win/x64/bin/cmake.exe')">$(LOCALAPPDATA)/Programs/CLion/bin/cmake/win/x64/bin/cmake.exe</CMakeExecutable>
+        <CMakeExecutable Condition="'$(CMakeExecutable)' == ''">cmake</CMakeExecutable>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <None Include="$(NativeBuildDir)/out/$(NativeLibraryName)" Link="$(NativeLibraryName)"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <Target Name="BuildNativePng" BeforeTargets="PrepareForBuild">
+        <Exec Command="&quot;$(CMakeExecutable)&quot; -S &quot;$(MSBuildProjectDirectory)/../ConvertAvif.Native&quot; -B &quot;$(NativeBuildDir)&quot; -DCMAKE_BUILD_TYPE=$(Configuration) -DCMAKE_LIBRARY_OUTPUT_DIRECTORY=&quot;$(NativeBuildDir)/out&quot; -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=&quot;$(NativeBuildDir)/out&quot; -DCMAKE_LIBRARY_OUTPUT_DIRECTORY_$(Configuration.ToUpperInvariant())=&quot;$(NativeBuildDir)/out&quot; -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_$(Configuration.ToUpperInvariant())=&quot;$(NativeBuildDir)/out&quot;" />
+        <Exec Command="&quot;$(CMakeExecutable)&quot; --build &quot;$(NativeBuildDir)&quot; --config $(Configuration) --target ConvertAvifNative" />
+    </Target>
+
 </Project>

@@ -1,4 +1,6 @@
-using System.Diagnostics;
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Text;
 using ImageMagick;
 
 namespace ConvertAvif.Tests;
@@ -6,109 +8,166 @@ namespace ConvertAvif.Tests;
 public class PngOptimizationTests
 {
     [Fact]
-    public async Task ConvertFilesToAvifAsync_LargerAvifAndSuccessfulOptimizer_ReplacesOriginalWithSmallerPng()
+    public async Task ConvertFilesToAvifAsync_CompressiblePngWithMetadata_ReplacesWithSmallerLosslessPng()
     {
-        using var fixture = new Fixture("success");
-        var original = fixture.CreateImage("image with spaces.png", padding: 8);
+        using var fixture = new Fixture();
+        var original = fixture.CreatePng("image with spaces.png", compressible: true);
         var originalBytes = File.ReadAllBytes(original);
+        var metadata = GetTextChunk(originalBytes);
         await fixture.AssertAvifIsNotSmaller(original);
 
         var result = await fixture.Convert(original, 100);
 
         Assert.True(result.IsSuccess, result.ErrorMessage);
-        Assert.True(File.Exists(fixture.Marker));
         Assert.True(File.Exists(original));
-        Assert.True(new FileInfo(original).Length < originalBytes.Length);
+        var optimizedBytes = File.ReadAllBytes(original);
+        Assert.True(optimizedBytes.Length < originalBytes.Length);
+        Assert.Equal(metadata, GetTextChunk(optimizedBytes));
         using var before = new MagickImage(originalBytes);
-        using var after = new MagickImage(original);
+        using var after = new MagickImage(optimizedBytes);
+        Assert.Equal(MagickFormat.Png, after.Format);
+        Assert.Equal(before.Width, after.Width);
+        Assert.Equal(before.Height, after.Height);
         Assert.Equal(0, before.Compare(after, ErrorMetric.RootMeanSquared));
         Assert.False(File.Exists(Path.ChangeExtension(original, ".avif")));
+        Assert.Single(Directory.GetFiles(fixture.DirectoryPath, "*.png"));
     }
 
-    [Theory]
-    [InlineData("failure")]
-    [InlineData("no-output")]
-    [InlineData("larger")]
-    public async Task ConvertFilesToAvifAsync_OptimizerFailsOrDoesNotShrink_KeepsOriginal(string mode)
+    [Fact]
+    public async Task ConvertFilesToAvifAsync_AlreadyMinimalPng_KeepsOriginal()
     {
-        using var fixture = new Fixture(mode);
-        var original = fixture.CreateImage("image.png", padding: 8);
+        using var fixture = new Fixture();
+        var original = fixture.CreatePng("minimal.png", compressible: false);
         var originalBytes = File.ReadAllBytes(original);
         await fixture.AssertAvifIsNotSmaller(original);
 
         var result = await fixture.Convert(original, 100);
 
         Assert.False(result.IsSuccess);
-        Assert.True(File.Exists(fixture.Marker));
         Assert.Equal(originalBytes, File.ReadAllBytes(original));
         Assert.False(File.Exists(Path.ChangeExtension(original, ".avif")));
+        Assert.Single(Directory.GetFiles(fixture.DirectoryPath, "*.png"));
     }
 
-    [Theory]
-    [InlineData("image.png", 99u, 8)]
-    [InlineData("image.jpg", 100u, 0)]
-    [InlineData("image.png", 100u, 4096)]
-    public async Task ConvertFilesToAvifAsync_IneligibleImage_DoesNotStartOptimizer(string name, uint quality, int padding)
+    [Fact]
+    public async Task ConvertFilesToAvifAsync_LossyQualityAndLargerAvif_KeepsOriginalPng()
     {
-        using var fixture = new Fixture("success");
-        var original = fixture.CreateImage(name, padding);
-        if (padding == 4096)
+        using var fixture = new Fixture();
+        var original = fixture.CreatePng("image.png", compressible: true);
+        var originalBytes = File.ReadAllBytes(original);
+        fixture.Converter.Quality = 99;
+        await fixture.AssertAvifIsNotSmaller(original);
+
+        var result = await fixture.Convert(original, 99);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(originalBytes, File.ReadAllBytes(original));
+        Assert.False(File.Exists(Path.ChangeExtension(original, ".avif")));
+        Assert.Single(Directory.GetFiles(fixture.DirectoryPath, "*.png"));
+    }
+
+    [Fact]
+    public async Task ConvertFilesToAvifAsync_SmallerAvif_ReplacesPngWithAvif()
+    {
+        using var fixture = new Fixture();
+        var original = fixture.CreatePng("image.png", compressible: true);
+        using (var stream = new FileStream(original, FileMode.Append))
+            stream.Write(new byte[4096]);
+        var originalSize = new FileInfo(original).Length;
+        var probe = Path.Combine(fixture.DirectoryPath, "probe.avif");
+        await fixture.Converter.ConvertToAvifWithAvifEnc(original, probe);
+        Assert.True(new FileInfo(probe).Length < originalSize);
+        File.Delete(probe);
+
+        var result = await fixture.Convert(original, 100);
+
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        Assert.False(File.Exists(original));
+        var output = Path.ChangeExtension(original, ".avif");
+        Assert.True(File.Exists(output));
+        Assert.True(new FileInfo(output).Length < originalSize);
+        using var image = new MagickImage(output);
+        Assert.Equal(MagickFormat.Avif, image.Format);
+        Assert.Empty(Directory.GetFiles(fixture.DirectoryPath, "*.png"));
+    }
+
+    private static byte[] GetTextChunk(byte[] png)
+    {
+        for (var offset = 8; offset < png.Length;)
         {
-            var probe = Path.Combine(fixture.DirectoryPath, "probe.avif");
-            await fixture.Converter.ConvertToAvifWithAvifEnc(original, probe);
-            Assert.True(new FileInfo(probe).Length < new FileInfo(original).Length);
-            File.Delete(probe);
+            var length = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(offset, 4));
+            if (Encoding.ASCII.GetString(png, offset + 4, 4) == "tEXt")
+                return png.AsSpan(offset + 8, length).ToArray();
+            offset += length + 12;
         }
 
-        await fixture.Convert(original, quality);
+        throw new InvalidOperationException("tEXt チャンクがありません。");
+    }
 
-        Assert.False(File.Exists(fixture.Marker));
+    private static void WriteChunk(Stream stream, string name, byte[] data)
+    {
+        var type = Encoding.ASCII.GetBytes(name);
+        Span<byte> value = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(value, (uint)data.Length);
+        stream.Write(value);
+        stream.Write(type);
+        stream.Write(data);
+        var crc = 0xffffffffu;
+        foreach (var b in type.Concat(data))
+        {
+            crc ^= b;
+            for (var i = 0; i < 8; i++)
+                crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xedb88320u : 0u);
+        }
+        BinaryPrimitives.WriteUInt32BigEndian(value, ~crc);
+        stream.Write(value);
     }
 
     private sealed class Fixture : IDisposable
     {
         public string DirectoryPath { get; } = Path.Combine(Path.GetTempPath(), $"png optimization {Guid.NewGuid():N}");
-        public string Marker => Path.Combine(DirectoryPath, "started.txt");
-
-        public Fixture(string mode)
+        public Fixture()
         {
             Directory.CreateDirectory(DirectoryPath);
-            try
-            {
-                Initialize(mode);
-            }
-            catch
-            {
-                Directory.Delete(DirectoryPath, true);
-                throw;
-            }
         }
 
-        public ImageConverter Converter { get; private set; } = null!;
-
-        private void Initialize(string mode)
+        public ImageConverter Converter { get; } = new()
         {
-            var executable = CreateOptimizer(mode);
-            Converter = new ImageConverter
-            {
-                AvifEncPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "avifenc_v1.4.2.exe"),
-                ConversionEngine = AvifConversionEngine.AvifEnc,
-                Quality = 100,
-                QualityThreshold = 0,
-                ZopflipngPath = executable
-            };
-        }
+            AvifEncPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "avifenc_v1.4.2.exe"),
+            ConversionEngine = AvifConversionEngine.AvifEnc,
+            Quality = 100,
+            QualityThreshold = 0
+        };
 
-        public string CreateImage(string name, int padding)
+        public string CreatePng(string name, bool compressible)
         {
             var path = Path.Combine(DirectoryPath, name);
-            using var image = new MagickImage(MagickColors.Red, 1, 1);
-            image.Strip();
-            image.Write(path, name.EndsWith(".png") ? MagickFormat.Png8 : MagickFormat.Jpg);
-            if (name.EndsWith(".png"))
-                File.Copy(path, Path.Combine(DirectoryPath, "optimized.png"));
-            using var stream = new FileStream(path, FileMode.Append);
-            stream.Write(new byte[padding]);
+            using var stream = File.Create(path);
+            stream.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+            var header = new byte[13];
+            BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(0, 4), compressible ? 24u : 1u);
+            BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(4, 4), 1);
+            header[8] = 8;
+            header[9] = compressible ? (byte)2 : (byte)0;
+            WriteChunk(stream, "IHDR", header);
+            if (compressible)
+                WriteChunk(stream, "tEXt", Encoding.ASCII.GetBytes("Comment\0native integration test"));
+            var pixels = new byte[compressible ? 73 : 2];
+            if (compressible)
+                for (var i = 1; i < pixels.Length; i += 3)
+                {
+                    pixels[i] = 200;
+                    pixels[i + 1] = 30;
+                    pixels[i + 2] = 50;
+                }
+            else
+                pixels[1] = 127;
+            using var compressed = new MemoryStream();
+            using (var zlib = new ZLibStream(compressed,
+                       compressible ? CompressionLevel.NoCompression : CompressionLevel.SmallestSize, true))
+                zlib.Write(pixels);
+            WriteChunk(stream, "IDAT", compressed.ToArray());
+            WriteChunk(stream, "IEND", Array.Empty<byte>());
             return path;
         }
 
@@ -130,42 +189,6 @@ public class PngOptimizationTests
             return results[0];
         }
 
-        private string CreateOptimizer(string mode)
-        {
-            if (!OperatingSystem.IsWindows())
-                throw new PlatformNotSupportedException("このテストは同梱の Windows 版 avifenc を使用します。");
-
-            var source = Path.Combine(DirectoryPath, "optimizer.cs");
-            var executable = Path.Combine(DirectoryPath, "optimizer.exe");
-            File.WriteAllText(source, $$"""
-                using System;
-                using System.IO;
-                class Program {
-                    static int Main(string[] args) {
-                        string dir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-                        File.WriteAllText(Path.Combine(dir, "started.txt"), string.Join("\n", args));
-                        string mode = "{{mode}}";
-                        if (mode == "failure") return 1;
-                        if (mode == "no-output") return 0;
-                        string output = args[args.Length - 1];
-                        File.Copy(Path.Combine(dir, "optimized.png"), output, true);
-                        if (mode == "larger")
-                            using (var stream = new FileStream(output, FileMode.Append)) stream.Write(new byte[8192], 0, 8192);
-                        return 0;
-                    }
-                }
-                """);
-            var start = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
-            start.ArgumentList.Add("-NoProfile");
-            start.ArgumentList.Add("-NonInteractive");
-            start.ArgumentList.Add("-Command");
-            start.ArgumentList.Add($"$ErrorActionPreference = 'Stop'; Add-Type -Path '{source.Replace("'", "''")}' -OutputAssembly '{executable.Replace("'", "''")}' -OutputType ConsoleApplication");
-            using var process = Process.Start(start)!;
-            var error = process.StandardError.ReadToEnd();
-            process.WaitForExit();
-            Assert.True(process.ExitCode == 0 && File.Exists(executable), $"テスト用プロセスの生成に失敗しました: {error}");
-            return executable;
-        }
 
         public void Dispose() => Directory.Delete(DirectoryPath, true);
     }
