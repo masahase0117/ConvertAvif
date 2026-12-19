@@ -978,9 +978,9 @@ public partial class ImageConverter
         // 色プロファイル、CMYK、向きの補正が必要な画像は事前にPNGへ変換する
         var compareOriginalPath = originalPath;
         using var originalFileImage = new MagickImage(originalPath);
-        var hasColorProfile = originalImage.GetColorProfile() != null ||
-                              originalImage.GetProfile("icc") != null ||
-                              originalImage.GetProfile("icm") != null;
+        var hasColorProfile = originalImage.GetColorProfile() is not null ||
+                              originalImage.HasProfile("icc") ||
+                              originalImage.HasProfile("icm");
         if (hasColorProfile || IsCmykJpg(originalPath, originalImage) ||
             originalFileImage.Orientation is not (OrientationType.Undefined or OrientationType.TopLeft))
         {
