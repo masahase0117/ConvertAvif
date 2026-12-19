@@ -16,7 +16,7 @@
         <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('Windows'))">ConvertAvifNative.dll</NativeLibraryName>
         <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libConvertAvifNative.so</NativeLibraryName>
         <NativeLibraryName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libConvertAvifNative.dylib</NativeLibraryName>
-        <CMakeExecutable Condition="'$(CMakeExecutable)' == '' and $([MSBuild]::IsOSPlatform('Windows')) and Exists('$(LOCALAPPDATA)/Programs/CLion/bin/cmake/win/x64/bin/cmake.exe')">$(LOCALAPPDATA)/Programs/CLion/bin/cmake/win/x64/bin/cmake.exe</CMakeExecutable>
+        <CMakeExecutable Condition="'$(CMakeExecutable)' == '' and $([MSBuild]::IsOSPlatform('Windows')) and Exists('$(LOCALAPPDATA)/Programs/CLion/plugins/cmake/bin/cmake/win/x64/bin/cmake.exe')">$(LOCALAPPDATA)/Programs/CLion/plugins/cmake/bin/cmake/win/x64/bin/cmake.exe</CMakeExecutable>
         <CMakeExecutable Condition="'$(CMakeExecutable)' == ''">cmake</CMakeExecutable>
     </PropertyGroup>
 

@@ -969,15 +969,19 @@ public partial class ImageConverter
         {
             img.ColorSpace = ImageMagick.ColorSpace.sRGB; // 色空間を sRGB に強制変換
             img.Alpha(AlphaOption.Remove); // アルファチャンネルを削除
-            img.RemoveProfile("icc"); // ICC プロファイルを除去（必要なら有効化）
+            img.RemoveProfile("icc");
+            img.RemoveProfile("icm");
             img.Format = MagickFormat.Png;
             img.Write(tmpConvertedPath);
         }
 
-        // CMYKのJPGや向きの補正が必要な画像は事前にPNGへ変換する
+        // 色プロファイル、CMYK、向きの補正が必要な画像は事前にPNGへ変換する
         var compareOriginalPath = originalPath;
         using var originalFileImage = new MagickImage(originalPath);
-        if (IsCmykJpg(originalPath, originalImage) ||
+        var hasColorProfile = originalImage.GetColorProfile() != null ||
+                              originalImage.GetProfile("icc") != null ||
+                              originalImage.GetProfile("icm") != null;
+        if (hasColorProfile || IsCmykJpg(originalPath, originalImage) ||
             originalFileImage.Orientation is not (OrientationType.Undefined or OrientationType.TopLeft))
         {
             tmpOriginalPath = Path.Combine(Path.GetTempPath(), $"tmp_orig_{Guid.NewGuid():N}.png");
@@ -986,6 +990,7 @@ public partial class ImageConverter
                 origImg.ColorSpace = ImageMagick.ColorSpace.sRGB;
                 origImg.Alpha(AlphaOption.Remove);
                 origImg.RemoveProfile("icc");
+                origImg.RemoveProfile("icm");
                 origImg.Format = MagickFormat.Png;
                 origImg.Write(tmpOriginalPath);
             }

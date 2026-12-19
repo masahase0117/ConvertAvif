@@ -249,6 +249,50 @@ exit /b 1
     }
 
     [Fact]
+    public async Task ProcessFile_Ssimulacra2_RgbJpgWithIcc_ShouldNormalizeOriginalBeforeComparison()
+    {
+        var inputPath = Path.Combine(_tempDir, "P000A_crop.jpg");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "P000A_crop.jpg"), inputPath);
+        using (var inputImage = new MagickImage(inputPath))
+        {
+            Assert.NotNull(inputImage.GetColorProfile());
+        }
+
+        var capturedOriginalPath = Path.Combine(_tempDir, "captured_icc_original.png");
+        var mockBat = Path.Combine(_tempDir, "ssimulacra2_icc_check.bat");
+        File.WriteAllText(mockBat, $@"@echo off
+if /I ""%~x1""=="".png"" (
+    copy /Y ""%~1"" ""{capturedOriginalPath}"" >nul
+    echo 0.95
+    exit /b 0
+)
+echo Expected an ICC-normalized PNG as the original image 1>&2
+exit /b 1
+");
+
+        var ic = new ImageConverter
+        {
+            EvaluationMode = QualityEvaluationMode.Ssimulacra2,
+            Ssimulacra2Path = mockBat,
+            QualityThreshold = 0.9,
+            Quality = 90
+        };
+
+        var results = new List<ConversionResult>();
+        await foreach (var result in ic.ConvertDirectoryToAvifAsync(_tempDir, new[] { ".jpg" }))
+        {
+            results.Add(result);
+        }
+
+        Assert.Single(results);
+        Assert.True(results[0].IsSuccess, results[0].ErrorMessage);
+        Assert.True(File.Exists(capturedOriginalPath));
+        using var capturedOriginal = new MagickImage(capturedOriginalPath);
+        Assert.Null(capturedOriginal.GetColorProfile());
+        Assert.Equal(ColorSpace.sRGB, capturedOriginal.ColorSpace);
+    }
+
+    [Fact]
     public async Task ProcessFile_Ssimulacra2_GrayscalePngWithIcc_ShouldRemoveIccProfileBeforeComparison()
     {
         // Arrange
