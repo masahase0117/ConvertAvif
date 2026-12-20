@@ -981,7 +981,7 @@ public partial class ImageConverter
         var hasColorProfile = originalImage.GetColorProfile() is not null ||
                               originalImage.HasProfile("icc") ||
                               originalImage.HasProfile("icm");
-        if (hasColorProfile || IsCmykJpg(originalPath, originalImage) ||
+        if (originalImage.HasAlpha || hasColorProfile || IsCmykJpg(originalPath, originalImage) ||
             originalFileImage.Orientation is not (OrientationType.Undefined or OrientationType.TopLeft))
         {
             tmpOriginalPath = Path.Combine(Path.GetTempPath(), $"tmp_orig_{Guid.NewGuid():N}.png");
